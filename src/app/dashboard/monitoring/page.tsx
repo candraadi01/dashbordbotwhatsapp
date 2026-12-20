@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { supabase } from "@/lib/supabase";
-import { BotInstanceRow, TransactionRow } from "@/types";
+import { TransactionRow } from "@/types";
+import { BOT_HEARTBEAT_TIMEOUT_SECONDS, useBotHeartbeat } from "@/hooks/useBotHeartbeat";
 import { formatIDR } from "@/lib/utils";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Activity, AlertTriangle, Bot, CheckCircle2, Clock, MessageSquare, Terminal, Wifi, WifiOff } from "lucide-react";
@@ -15,45 +16,28 @@ function startOfToday() {
   return date.toISOString();
 }
 
-function isAlive(bot: BotInstanceRow | null, currentTime: number) {
-  return Boolean(bot && bot.status === "online" && currentTime - new Date(bot.last_seen).getTime() < 90_000);
-}
-
 export default function BotMonitoringPage() {
-  const [bot, setBot] = useState<BotInstanceRow | null>(null);
-  const [now, setNow] = useState(0);
+  const { bot, online, error: heartbeatError, heartbeatAge } = useBotHeartbeat("monitoring-bot-status");
   const [realtime, setRealtime] = useState<RealtimeState>("connecting");
   const [transactions, setTransactions] = useState<TransactionRow[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const [botResult, transactionResult] = await Promise.all([
-      supabase.from("bot_instances").select("*").order("last_seen", { ascending: false }).limit(1).maybeSingle(),
-      supabase.from("transactions").select("*").gte("created_at", startOfToday()).order("created_at", { ascending: false }).limit(100),
-    ]);
-    if (botResult.error) setLoadError(`Status bot: ${botResult.error.message}`);
-    else setBot(botResult.data);
-    if (transactionResult.error) setLoadError(`Transaksi: ${transactionResult.error.message}`);
-    else setTransactions(transactionResult.data ?? []);
+    const { data, error } = await supabase.from("transactions").select("*").gte("created_at", startOfToday()).order("created_at", { ascending: false }).limit(100);
+    setLoadError(error ? "Transaksi: " + error.message : null);
+    if (!error) setTransactions(data ?? []);
   }, []);
 
   useEffect(() => {
     void load();
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 10_000);
     const channel = supabase
       .channel("dashboard-monitoring")
       .on("postgres_changes", { event: "*", schema: "public", table: "transactions" }, () => void load())
-      .on("postgres_changes", { event: "*", schema: "public", table: "bot_instances" }, (payload) => {
-        if (payload.eventType === "DELETE") setBot(null);
-        else setBot(payload.new as BotInstanceRow);
-      })
       .subscribe((status) => {
         if (status === "SUBSCRIBED") setRealtime("connected");
         else if (["CHANNEL_ERROR", "TIMED_OUT", "CLOSED"].includes(status)) setRealtime("disconnected");
       });
     return () => {
-      window.clearInterval(timer);
       void supabase.removeChannel(channel);
     };
   }, [load]);
@@ -67,8 +51,12 @@ export default function BotMonitoringPage() {
     };
   }, [transactions]);
 
-  const online = isAlive(bot, now);
-  const heartbeatAge = bot ? Math.max(0, Math.round((now - new Date(bot.last_seen).getTime()) / 1000)) : null;
+  const error = heartbeatError ? "Status bot: " + heartbeatError : loadError;
+  const stale = heartbeatAge === null || heartbeatAge >= BOT_HEARTBEAT_TIMEOUT_SECONDS;
+  const statusMessage = heartbeatError ? "Status koneksi WhatsApp tidak dapat dibaca."
+    : online ? "Koneksi WhatsApp aktif menurut heartbeat bot."
+    : stale ? "Heartbeat bot belum diterima dalam 90 detik terakhir."
+    : "Status koneksi yang dilaporkan bot: " + bot?.status.toUpperCase() + ".";
 
   return (
     <div className="space-y-6">
@@ -77,10 +65,10 @@ export default function BotMonitoringPage() {
         <p className="mt-1 text-sm text-slate-500">Heartbeat bot dan transaksi hari ini langsung dari Supabase.</p>
       </div>
 
-      {loadError && <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"><AlertTriangle className="h-4 w-4" /> {loadError}. Jalankan ulang supabase/schema.sql bila tabel belum tersedia.</div>}
+      {error && <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"><AlertTriangle className="h-4 w-4" /> {error}</div>}
 
       <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-        <StatusCard label="WhatsApp Bot" value={online ? "ONLINE" : "OFFLINE"} icon={<Bot className="h-5 w-5" />} tone={online ? "green" : "red"} />
+        <StatusCard label="Koneksi WhatsApp" value={heartbeatError ? "TIDAK DIKETAHUI" : online ? "ONLINE" : "OFFLINE"} icon={<Bot className="h-5 w-5" />} tone={heartbeatError ? "amber" : online ? "green" : "red"} />
         <StatusCard label="Supabase Realtime" value={realtime.toUpperCase()} icon={realtime === "connected" ? <Wifi className="h-5 w-5" /> : <WifiOff className="h-5 w-5" />} tone={realtime === "connected" ? "indigo" : "red"} />
         <StatusCard label="Transaksi Hari Ini" value={String(transactions.length)} icon={<MessageSquare className="h-5 w-5" />} tone="blue" />
         <StatusCard label="Pending" value={String(summary.pending)} icon={<Clock className="h-5 w-5" />} tone="amber" />
@@ -107,7 +95,7 @@ export default function BotMonitoringPage() {
           <CardHeader><CardTitle className="flex items-center gap-2"><Bot className="h-5 w-5 text-indigo-500" /> Detail Instance</CardTitle><CardDescription>Data dikirim otomatis oleh proses bot setiap 30 detik.</CardDescription></CardHeader>
           <CardContent className="space-y-4 text-sm">
             <Detail label="Nama" value={bot?.name ?? "Belum terdaftar"} /><Detail label="Instance ID" value={bot?.id ?? "-"} /><Detail label="Versi integrasi" value={bot?.version ?? "-"} /><Detail label="Status terakhir" value={bot?.status?.toUpperCase() ?? "-"} /><Detail label="Heartbeat" value={heartbeatAge === null ? "Belum ada" : `${heartbeatAge} detik lalu`} /><Detail label="Terakhir aktif" value={bot ? new Date(bot.last_seen).toLocaleString("id-ID") : "-"} />
-            <div className={`mt-4 rounded-xl border p-4 ${online ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-red-200 bg-red-50 text-red-700"}`}>{online ? "Bot tersambung dan mengirim heartbeat normal." : "Bot tidak mengirim heartbeat dalam 90 detik. Periksa proses bot, internet, dan variabel Supabase di Pterodactyl."}</div>
+            <div className={`mt-4 rounded-xl border p-4 ${online ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-red-200 bg-red-50 text-red-700"}`}>{statusMessage}</div>
           </CardContent>
         </Card>
       </div>

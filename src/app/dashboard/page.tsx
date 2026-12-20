@@ -12,8 +12,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import Link from "next/link";
-import { supabase } from "@/lib/supabase";
-import { BotInstanceRow } from "@/types";
+import { useBotHeartbeat } from "@/hooks/useBotHeartbeat";
 import {
   Activity,
   AlertCircle,
@@ -40,10 +39,6 @@ function toDateInput(date: Date) {
   return `${year}-${month}-${day}`;
 }
 
-function isAlive(bot: BotInstanceRow | null, now: number) {
-  return Boolean(bot && bot.status === "online" && now - new Date(bot.last_seen).getTime() < 90_000);
-}
-
 export default function DashboardPage() {
   const { settings, isLoaded } = useSettings();
   const [data, setData] = useState<ReportingData | null>(null);
@@ -57,8 +52,7 @@ export default function DashboardPage() {
     endDate: toDateInput(new Date()),
   }));
   const appliedSettings = useRef(false);
-  const [bot, setBot] = useState<BotInstanceRow | null>(null);
-  const [botNow, setBotNow] = useState(0);
+  const { bot, online, error: botStatusError } = useBotHeartbeat("overview-bot-status");
   // Default true: saat halaman dibuka pertama kali, angka otomatis tertutup (ala m-banking)
   const [isMasked, setIsMasked] = useState(true);
 
@@ -106,33 +100,6 @@ export default function DashboardPage() {
     return () => transactionRealtimeService.unsubscribe(channel);
   }, [isLoaded, loadData, settings.realtimeOn]);
 
-  // Bot status realtime
-  useEffect(() => {
-    setBotNow(Date.now());
-    const timer = window.setInterval(() => setBotNow(Date.now()), 10_000);
-
-    void supabase
-      .from("bot_instances")
-      .select("*")
-      .order("last_seen", { ascending: false })
-      .limit(1)
-      .maybeSingle()
-      .then(({ data: b }) => { if (b) setBot(b as BotInstanceRow); });
-
-    const channel = supabase
-      .channel("overview-bot-status")
-      .on("postgres_changes", { event: "*", schema: "public", table: "bot_instances" }, (payload) => {
-        if (payload.eventType === "DELETE") setBot(null);
-        else setBot(payload.new as BotInstanceRow);
-      })
-      .subscribe();
-
-    return () => {
-      window.clearInterval(timer);
-      void supabase.removeChannel(channel);
-    };
-  }, []);
-
   if (isLoading || !data) {
     return (
       <div className="space-y-5">
@@ -176,10 +143,9 @@ export default function DashboardPage() {
           </div>
           {/* Bot Status */}
           {(() => {
-            const online = isAlive(bot, botNow);
             return (
               <div className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 sm:px-3 sm:py-2 text-[11px] sm:text-xs font-bold shadow-2xs ${
-                bot === null
+                botStatusError ? "border-amber-200 bg-amber-50 text-amber-700" : bot === null
                   ? "border-slate-200 bg-slate-50 text-slate-400"
                   : online
                     ? "border-emerald-200 bg-emerald-50 text-emerald-700"
@@ -188,10 +154,10 @@ export default function DashboardPage() {
                 <span className="relative flex h-2 w-2 sm:h-2.5 sm:w-2.5">
                   {online && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50" />}
                   <span className={`relative inline-flex h-2 w-2 sm:h-2.5 sm:w-2.5 rounded-full ${
-                    bot === null ? "bg-slate-300" : online ? "bg-emerald-500" : "bg-rose-500"
+                    botStatusError ? "bg-amber-500" : bot === null ? "bg-slate-300" : online ? "bg-emerald-500" : "bg-rose-500"
                   }`} />
                 </span>
-                <span>WA Bot {bot === null ? "—" : online ? "Online" : "Offline"}</span>
+                <span>WA Bot {botStatusError ? "Tidak diketahui" : bot === null ? "Belum terdaftar" : online ? "Online" : "Offline"}</span>
               </div>
             );
           })()}

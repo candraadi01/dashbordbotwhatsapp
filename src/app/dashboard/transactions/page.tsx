@@ -14,7 +14,7 @@ import { Card, CardContent } from "@/components/ui/card";
 
 const choices: Array<{ value: TransactionStatus; label: string; help: string; icon: typeof Clock3; style: string }> = [
   { value: "pending", label: "Pending", help: "Belum dijawab owner", icon: Clock3, style: "border-amber-200 bg-amber-50 text-amber-700" },
-  { value: "success", label: "Berhasil", help: "Pembayaran dikonfirmasi", icon: CheckCircle2, style: "border-emerald-200 bg-emerald-50 text-emerald-700" },
+  { value: "success", label: "Berhasil", help: "Masuk ke omzet dan keuntungan", icon: CheckCircle2, style: "border-emerald-200 bg-emerald-50 text-emerald-700" },
   { value: "cancelled", label: "Gagal", help: "Pesanan dibatalkan", icon: XCircle, style: "border-rose-200 bg-rose-50 text-rose-700" },
 ];
 
